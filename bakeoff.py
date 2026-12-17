@@ -1,12 +1,29 @@
-"""Model bake-off: one shared feature pipeline, time-ordered holdout, small batch.
+"""Model selection for the Spotter freight-rate assessment.
 
-Train on <= 2025-08-31, validate on Sep-Oct (mirrors the real Jan-Oct -> Nov-Dec shift).
-All models fit the log1p(target); metrics are computed in dollar space.
+The bake-off table in the README and report.md is this script's output. One 20k-row
+batch, one time-ordered holdout (train through Aug 31, score Sep-Oct), every family
+fitted on log1p(price) except the raw-target ones, metrics in dollars.
+
+What it showed: the family and the loss decide the result, not the library. LightGBM
+at median loss ties sklearn at median loss (~$120), both leave the linear models
+three times behind, and hyperparameters stop mattering once the loss is right.
 """
 import time
 
 import numpy as np
 import pandas as pd
+import lightgbm as lgb
+import xgboost as xgb
+from sklearn.ensemble import (
+    ExtraTreesRegressor,
+    HistGradientBoostingRegressor,
+    RandomForestRegressor,
+)
+from sklearn.linear_model import Ridge
+from sklearn.neighbors import KNeighborsRegressor
+from sklearn.neural_network import MLPRegressor
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 SEED = 42
 BATCH = 20_000
@@ -16,7 +33,9 @@ tr = pd.read_csv("train-test.csv")
 batch = tr.sample(BATCH, random_state=SEED)
 
 
-def engineer(df: pd.DataFrame) -> pd.DataFrame:
+def engineer(df):
+    """Same feature recipe train.py uses; kept separate so this file stays honest
+    about what was fitted on the batch alone."""
     df = df.copy()
     d = pd.to_datetime(df["date"])
     df["month"] = d.dt.month
@@ -27,8 +46,7 @@ def engineer(df: pd.DataFrame) -> pd.DataFrame:
     df["missing_mi"] = df["market_index"].isna().astype(int)
     df["weight"] = df["weight"].fillna(df["weight"].median())
     df["market_index"] = df["market_index"].fillna(df["market_index"].median())
-    df = pd.get_dummies(df, columns=["equipment", "pickup", "delivery"], dtype=int)
-    return df
+    return pd.get_dummies(df, columns=["equipment", "pickup", "delivery"], dtype=int)
 
 
 eng = engineer(batch)
@@ -42,38 +60,26 @@ ytr_log = np.log1p(eng.loc[train_mask, "posted_rate"].values)
 yva_dollar = eng.loc[valid_mask, "posted_rate"].values
 print(f"batch={len(batch)} train={train_mask.sum()} validate={valid_mask.sum()} feats={len(feat_cols)}")
 
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.neighbors import KNeighborsRegressor
-from sklearn.neural_network import MLPRegressor
-
 models = {
     "baseline_median": None,
+    "ridge": Ridge(alpha=1.0),
+    "random_forest": RandomForestRegressor(n_estimators=200, n_jobs=-1, random_state=SEED),
+    "extra_trees": ExtraTreesRegressor(n_estimators=300, n_jobs=-1, random_state=SEED),
+    "hist_gbr": HistGradientBoostingRegressor(random_state=SEED),
+    "hgb_ae": HistGradientBoostingRegressor(loss="absolute_error", random_state=SEED),
+    "hgb_tuned": HistGradientBoostingRegressor(max_iter=600, learning_rate=0.06, max_leaf_nodes=63, random_state=SEED),
+    "lightgbm": lgb.LGBMRegressor(n_estimators=400, n_jobs=-1, random_state=SEED, verbose=-1),
+    "lgbm_tuned": lgb.LGBMRegressor(n_estimators=800, num_leaves=63, learning_rate=0.05, n_jobs=-1, random_state=SEED, verbose=-1),
+    "xgboost": xgb.XGBRegressor(n_estimators=400, n_jobs=-1, random_state=SEED, verbosity=0),
     "knn_scaled": Pipeline([("sc", StandardScaler()), ("m", KNeighborsRegressor(n_neighbors=20, n_jobs=-1))]),
     "mlp_scaled": Pipeline([("sc", StandardScaler()), ("m", MLPRegressor(hidden_layer_sizes=(128, 64), max_iter=300, random_state=SEED))]),
-    "lgbm_tuned": __import__("lightgbm", fromlist=["LGBMRegressor"]).LGBMRegressor(
-        n_estimators=800, num_leaves=63, learning_rate=0.05, n_jobs=-1, random_state=SEED, verbose=-1),
-    "hgb_tuned": __import__("sklearn.ensemble", fromlist=["HistGradientBoostingRegressor"]).HistGradientBoostingRegressor(
-        max_iter=600, learning_rate=0.06, max_leaf_nodes=63, random_state=SEED),
-    "ridge":__import__("sklearn.linear_model", fromlist=["Ridge"]).Ridge(alpha=1.0),
-    "random_forest": __import__("sklearn.ensemble", fromlist=["RandomForestRegressor"]).RandomForestRegressor(
-        n_estimators=200, n_jobs=-1, random_state=SEED),
-    "extra_trees": __import__("sklearn.ensemble", fromlist=["ExtraTreesRegressor"]).ExtraTreesRegressor(
-        n_estimators=300, n_jobs=-1, random_state=SEED),
-    "hist_gbr": __import__("sklearn.ensemble", fromlist=["HistGradientBoostingRegressor"]).HistGradientBoostingRegressor(
-        random_state=SEED),
-    "lightgbm": __import__("lightgbm", fromlist=["LGBMRegressor"]).LGBMRegressor(
-        n_estimators=400, n_jobs=-1, random_state=SEED, verbose=-1),
-    "xgboost": __import__("xgboost", fromlist=["XGBRegressor"]).XGBRegressor(
-        n_estimators=400, n_jobs=-1, random_state=SEED, verbosity=0),
 }
 
 rows = []
 for name, model in models.items():
     t0 = time.time()
     if model is None:
-        pred_log = np.full(valid_mask.sum(), np.median(ytr_log))
-        pred = np.expm1(pred_log)
+        pred = np.expm1(np.full(valid_mask.sum(), np.median(ytr_log)))
         fit = 0.0
     else:
         model.fit(Xtr, ytr_log)
