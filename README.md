@@ -6,7 +6,7 @@ Predict freight load prices. Spotter gave me 48,000 labeled loads (Jan–Oct 202
 
 1. **Fit log1p(price), convert back with expm1.** The target has a long right tail. On the raw scale, a handful of long-haul loads would dominate the loss and the model would chase them at the expense of the median load.
 2. **Features:** distance, weight, market_index, quote_signal, month, day-of-week, day-of-year as sin/cos, one-hot equipment and one-hot pickup/delivery city. Missing `weight` (0.6% of train) and `market_index` (0.8%) become median-filled values plus a 0/1 indicator column, so missingness itself can matter to the model. The December input file omits `market_index` and `quote_signal` entirely; those go through the same missing path.
-3. **Model: sklearn HistGradientBoostingRegressor, default hyperparameters.** Chosen by bake-off (`bakeoff.py`, 20k batch, time-ordered holdout). Boosting beat the best linear model by 3x in MAE ($141 vs $446): the price surface is nonlinear in distance, weight and seasonality. One tuning pass moved MAE by $1.4, which is noise to me, so defaults.
+3. **Model: sklearn HistGradientBoostingRegressor, `loss="absolute_error"`, default hyperparameters.** Chosen by bake-off (`bakeoff.py`, 20k batch, time-ordered holdout). Boosting beat the best linear model ~4x in MAE ($120 vs $446): the price surface is nonlinear in distance, weight and seasonality. The loss was the real lever: the default squared-error fits the mean and chases the tail ($142 MAE); absolute_error fits the conditional median ($120) and improves RMSE too. Tuning, larger leaves, raw targets and a 3-model ensemble were all tested and none beat the default-params median fit.
 4. **Validation: time-ordered holdout, not a random split.** Train on loads through Aug 31, score on Sep–Oct. The real task shifts Jan–Oct to Nov–Dec; a random split would let October market conditions inform a September prediction and flatter the model. The holdout number is the only honest estimate of unseen-month performance I have.
 5. **Final model refits on all 48k labeled rows.**
 
@@ -16,6 +16,7 @@ Bake-off, 20k batch, holdout = Sep–Oct:
 
 | model | MAE ($) | RMSE ($) | R² |
 |---|---|---|---|
+| **HistGB absolute_error (final)** | **119.7** | 598.4 | 0.839 |
 | HistGB (tuned) | 140.8 | 605.1 | 0.835 |
 | HistGB (default) | 142.2 | 604.6 | 0.836 |
 | Random Forest | 156.0 | 621.6 | 0.826 |
@@ -30,8 +31,8 @@ Bake-off, 20k batch, holdout = Sep–Oct:
 Final run:
 
 - `validation_predictions.csv`: 12,000 rows, all positive, IDs match the template exactly (asserted in `train.py` before writing).
-- Prediction median $1,996 vs train median $2,031.
-- December lane predicts $852.5–$858.8/day. That lane's own labeled history: 32 rows, median $848.6, p25–p75 $796.7–$912.6, October median $853. The scorer's chart shows the weekly cycle the model learned (weekend dips) and a drop over Dec 25–28.
+- Prediction median $1,967 vs train median $2,031: no level shift onto the unseen months.
+- December lane predicts $843–$848/day, flat by design. A median model predicts the conditional median, and that lane's labeled median is $848.6 (p25–p75 $797–$913). The mean-fitting version overshot to $852–$859; the median fit lands on the lane's median.
 
 ## Known limitations
 
@@ -51,6 +52,7 @@ Final run:
 
 - `train.py` — the final pipeline: features → fit → both submission files, with asserts on row count, ID match and positivity
 - `bakeoff.py` — reproduces the model-selection table
+- `experiments.py` — the loss / ensemble / lane-encoding tests behind the model choice
 - `validation_predictions.csv`, `december_predictions.csv` — submission deliverables
 - `report.pdf` — the written report (split approach, data-quality fixes, chart)
 - `scorer_results/candidate_december.png` — chart from Spotter's scorer
