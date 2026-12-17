@@ -53,6 +53,7 @@ Final run:
 - `train.py` — the final pipeline: features → fit → both submission files, with asserts on row count, ID match and positivity
 - `bakeoff.py` — reproduces the model-selection table
 - `experiments.py` — the loss / ensemble / lane-encoding tests behind the model choice
+- `method_sweep.py` — six more likelihoods and families (gamma GLM, SVR, ratio target, isotonic, LGB/XGB median); all inside or worse than the noise band
 - `validation_predictions.csv`, `december_predictions.csv` — submission deliverables
 - `report.pdf` — the written report (split approach, data-quality fixes, chart)
 - `scorer_results/candidate_december.png` — chart from Spotter's scorer
